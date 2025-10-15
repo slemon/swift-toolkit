@@ -18,6 +18,7 @@ public extension FontFamily {
 
 class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController> {
     private let preferencesStore: AnyUserPreferencesStore<EPUBPreferences>
+    private let contentTransformer: HTMLContentTransformer?
 
     init(
         publication: Publication,
@@ -28,8 +29,24 @@ class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController
         highlights: HighlightRepository,
         initialPreferences: EPUBPreferences,
         preferencesStore: AnyUserPreferencesStore<EPUBPreferences>,
-        httpServer: HTTPServer
+        httpServer: HTTPServer,
+        contentTransformer: HTMLContentTransformer? = nil
     ) throws {
+        self.contentTransformer = contentTransformer
+        self.preferencesStore = preferencesStore
+
+        // Wrap HTTP server with content transformer if provided
+        let effectiveServer: HTTPServer
+        if let transformer = contentTransformer {
+            print("🔧 [EPUBViewController] Applying HTML content transformer via HTTP server wrapper")
+            effectiveServer = TransformingHTTPServer(
+                wrapped: httpServer,
+                transformer: transformer.makeResourceTransformer()
+            )
+        } else {
+            effectiveServer = httpServer
+        }
+
         var templates = HTMLDecorationTemplate.defaultTemplates()
         templates[.pageList] = .pageList
 
@@ -62,10 +79,8 @@ class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController
                     ).eraseToAnyHTMLFontFamilyDeclaration(),
                 ]
             ),
-            httpServer: httpServer
+            httpServer: effectiveServer
         )
-
-        self.preferencesStore = preferencesStore
 
         super.init(navigator: navigator, publication: publication, bookId: bookId, books: books, bookmarks: bookmarks, highlights: highlights)
 
