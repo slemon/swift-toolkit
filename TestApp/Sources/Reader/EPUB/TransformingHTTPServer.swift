@@ -7,10 +7,18 @@
 import Foundation
 import ReadiumShared
 
-/// Wraps an HTTPServer to apply resource transformations before serving.
+/// Wraps an HTTPServer to automatically apply resource transformations to served publications.
 ///
-/// This allows injecting custom transformations (like real-time translation)
-/// into the EPUB content stream.
+/// **Key Insight**: This wrapper intercepts the `serve()` call and automatically registers
+/// our transformer on the same endpoint. This ensures transformations are applied lazily
+/// when resources are actually requested by the WebView.
+///
+/// **On-Demand Flow**:
+/// 1. User opens EPUB → EPUBNavigatorViewModel.init() → httpServer.serve(publication)
+/// 2. TransformingHTTPServer intercepts and calls transformResources() with our transformer
+/// 3. User flips to page 5 → WebView requests chapter5.xhtml
+/// 4. GCDHTTPServer receives request → applies our transformer → returns transformed HTML
+/// 5. Only chapter5.xhtml is transformed; other chapters remain untouched until requested
 class TransformingHTTPServer: HTTPServer {
     private let wrapped: HTTPServer
     private let transformer: ResourceTransformer
@@ -22,27 +30,25 @@ class TransformingHTTPServer: HTTPServer {
     }
 
     func serve(at endpoint: HTTPServerEndpoint, handler: HTTPRequestHandler) throws -> HTTPURL {
-        // Wrap the handler to apply transformation
-        let wrappedHandler = HTTPRequestHandler(
-            onRequest: { [transformer] request in
-                var response = handler.onRequest(request)
+        // First, serve using the wrapped server
+        let url = try wrapped.serve(at: endpoint, handler: handler)
 
-                // Apply transformation to the resource
-                if let href = request.href {
-                    response.resource = transformer(href.anyURL, response.resource)
-                }
+        // Then, automatically register our transformer for this endpoint
+        // This is the magic: transformResources() applies transformations LAZILY
+        // when resources are requested, not when they're registered
+        do {
+            try wrapped.transformResources(at: endpoint, with: transformer)
+            print("✅ [TransformingHTTPServer] Registered on-demand transformer for endpoint: \(endpoint)")
+            registeredEndpoints.insert(endpoint)
+        } catch {
+            print("⚠️ [TransformingHTTPServer] Failed to register transformer: \(error)")
+        }
 
-                return response
-            },
-            onFailure: handler.onFailure
-        )
-
-        registeredEndpoints.insert(endpoint)
-        return try wrapped.serve(at: endpoint, handler: wrappedHandler)
+        return url
     }
 
     func transformResources(at endpoint: HTTPServerEndpoint, with transformer: @escaping ResourceTransformer) throws {
-        // Forward to the wrapped server
+        // Also allow additional transformers to be registered
         try wrapped.transformResources(at: endpoint, with: transformer)
     }
 

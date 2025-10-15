@@ -18,7 +18,6 @@ public extension FontFamily {
 
 class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController> {
     private let preferencesStore: AnyUserPreferencesStore<EPUBPreferences>
-    private let contentTransformer: HTMLContentTransformer?
 
     init(
         publication: Publication,
@@ -30,18 +29,19 @@ class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController
         initialPreferences: EPUBPreferences,
         preferencesStore: AnyUserPreferencesStore<EPUBPreferences>,
         httpServer: HTTPServer,
-        contentTransformer: HTMLContentTransformer? = nil
+        enableOnDemandTranslation: Bool = true
     ) throws {
-        self.contentTransformer = contentTransformer
         self.preferencesStore = preferencesStore
 
-        // Wrap HTTP server with content transformer if provided
+        // Wrap HTTP server with on-demand translation interceptor
         let effectiveServer: HTTPServer
-        if let transformer = contentTransformer {
-            print("🔧 [EPUBViewController] Applying HTML content transformer via HTTP server wrapper")
+        if enableOnDemandTranslation {
+            print("🚀 [EPUBViewController] On-demand translation enabled")
+            print("📌 Resources will be transformed ONLY when user navigates to them")
+            let interceptor = OnDemandTranslationInterceptor()
             effectiveServer = TransformingHTTPServer(
                 wrapped: httpServer,
-                transformer: transformer.makeResourceTransformer()
+                transformer: interceptor.makeResourceTransformer()
             )
         } else {
             effectiveServer = httpServer

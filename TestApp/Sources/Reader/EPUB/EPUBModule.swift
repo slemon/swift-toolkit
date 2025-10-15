@@ -36,9 +36,8 @@ final class EPUBModule: ReaderFormatModule {
 
         let preferencesStore = makePreferencesStore(books: books)
 
-        // Create HTML content transformer for simulated translation
-        let contentTransformer = HTMLContentTransformer()
-
+        // Enable on-demand translation: resources are only transformed when user navigates to them
+        // Set to false to disable translation
         let epubViewController = try await EPUBViewController(
             publication: publication,
             locator: locator,
@@ -49,7 +48,7 @@ final class EPUBModule: ReaderFormatModule {
             initialPreferences: preferencesStore.preferences(for: bookId),
             preferencesStore: preferencesStore,
             httpServer: readium.httpServer,
-            contentTransformer: contentTransformer
+            enableOnDemandTranslation: true
         )
         epubViewController.moduleDelegate = delegate
         return epubViewController
