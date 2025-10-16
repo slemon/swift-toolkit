@@ -50,11 +50,16 @@ final class LibraryService: Loggable {
         do {
             let asset = try await readium.assetRetriever.retrieve(url: url).get()
 
+            let translationPipeline = SimulatedTranslationPipeline()
             let publication = try await readium.publicationOpener.open(
                 asset: asset,
                 allowUserInteraction: allowUserInteraction,
+                onCreatePublication: translationPipeline.transform,
                 sender: sender
             ).get()
+
+            publication.findService(SimulatedTranslationPublicationService.self)?
+                .prefetchInitialContent()
 
             return (publication, asset.format)
 

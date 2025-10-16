@@ -72,6 +72,12 @@ class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController
         navigator.delegate = self
     }
 
+    override func navigator(_ navigator: Navigator, locationDidChange locator: Locator) {
+        super.navigator(navigator, locationDidChange: locator)
+        publication.findService(SimulatedTranslationPublicationService.self)?
+            .handleLocationChange(locator: locator)
+    }
+
     override func presentUserPreferences() {
         Task {
             let userPrefs = await UserPreferences(
