@@ -12,18 +12,36 @@ import ReadiumShared
 final class SimulatedTranslationPipeline {
     private let translationService: SimulatedTranslationService
     private let prefetchDistance: Int
+    private let chunkSize: Int
+    private let prefetchWindow: TimeInterval
+    private let maxPrefetchChunks: Int
+    private let defaultPrefetchChunks: Int
     private let acceptableExtensions: Set<String> = ["html", "htm", "xhtml"]
+    private let coordinator: TranslationPrefetchCoordinator
 
     private var readingOrder: [Link] = []
     private var hrefIndexes: [String: Int] = [:]
     private var publicationPointer = Weak<Publication>()
+    private var speedEstimators: [String: ReadingSpeedEstimator] = [:]
 
     init(
         translationService: SimulatedTranslationService = SimulatedTranslationService(),
-        prefetchDistance: Int = 2
+        prefetchDistance: Int = 2,
+        chunkSize: Int = 4096,
+        prefetchWindow: TimeInterval = 12,
+        maxPrefetchChunks: Int = 8,
+        defaultPrefetchChunks: Int = 2
     ) {
         self.translationService = translationService
         self.prefetchDistance = prefetchDistance
+        self.chunkSize = max(512, chunkSize)
+        self.prefetchWindow = prefetchWindow
+        self.maxPrefetchChunks = max(1, maxPrefetchChunks)
+        self.defaultPrefetchChunks = max(1, min(self.maxPrefetchChunks, defaultPrefetchChunks))
+        coordinator = TranslationPrefetchCoordinator(
+            service: translationService,
+            chunkSize: self.chunkSize
+        )
     }
 
     /// Closure passed to `PublicationOpener` so every HTML resource is wrapped in a translating resource.
@@ -40,19 +58,12 @@ final class SimulatedTranslationPipeline {
                 return resource
             }
 
-            return TransformingResource(resource) { [weak self] dataResult in
-                guard let self else { return dataResult }
-                return await dataResult.asyncMap { data in
-                    guard let html = String(data: data, encoding: .utf8) else {
-                        return data
-                    }
-                    let translated = await self.translationService.translatedHTML(
-                        for: href,
-                        originalHTML: html
-                    )
-                    return Data(translated.utf8)
-                }
-            }
+            return StreamingTranslationResource(
+                href: href,
+                resource: resource,
+                coordinator: self.coordinator,
+                chunkSize: self.chunkSize
+            )
         }
 
         services.set(SimulatedTranslationPublicationService.self) { [weak self] context in
@@ -69,6 +80,9 @@ final class SimulatedTranslationPipeline {
     func handleLocationChange(locator: Locator) {
         guard let index = indexForLocator(locator) else { return }
         prefetchChapters(after: index)
+        Task.detached { [weak self] in
+            await self?.prefetchAhead(for: locator, at: index)
+        }
     }
 
     private func indexForLocator(_ locator: Locator) -> Int? {
@@ -88,18 +102,89 @@ final class SimulatedTranslationPipeline {
             guard self.publicationPointer.ref != nil else { return }
 
             for index in targets {
-                await self.prepareChapter(at: index)
+                await self.prepareInitialChunk(at: index)
             }
         }
     }
 
-    private func prepareChapter(at index: Int) async {
+    private func prepareInitialChunk(at index: Int) async {
         guard let publication = publicationPointer.ref else { return }
         guard index < readingOrder.count else { return }
         let link = readingOrder[index]
 
         guard let resource = publication.get(link) else { return }
-        _ = await resource.read()
+        if let translating = resource as? StreamingTranslationResource {
+            await translating.prefetchChunks(startingAt: 0, count: defaultPrefetchChunks)
+        } else {
+            let upperBound = UInt64(chunkSize * defaultPrefetchChunks)
+            _ = await resource.read(range: 0 ..< upperBound)
+        }
+    }
+
+    private func prefetchAhead(for locator: Locator, at index: Int) async {
+        guard let publication = publicationPointer.ref else { return }
+        guard index < readingOrder.count else { return }
+        let link = readingOrder[index]
+        guard let resource = publication.get(link) else { return }
+        guard let translating = resource as? StreamingTranslationResource else { return }
+
+        let hrefKey = link.url().normalized.string
+        let timestamp = Date()
+        let progression = locator.locations.progression ?? locator.locations.totalProgression
+        guard let progression else { return }
+        let clampedProgression = max(0, min(1, progression))
+
+        let speed = registerProgress(for: hrefKey, progression: clampedProgression, at: timestamp)
+        if let originalLength = await translating.originalContentLength() {
+            let budget = computePrefetchBudget(
+                speed: speed,
+                originalLength: originalLength,
+                chunkSize: translating.chunkSize
+            )
+            let currentOffset = UInt64(Double(originalLength) * clampedProgression)
+            let upperBound = min(originalLength, currentOffset + budget)
+            if upperBound > currentOffset {
+                await translating.prefetch(byteRange: currentOffset ..< upperBound)
+            } else {
+                let startChunk = Int(currentOffset / UInt64(translating.chunkSize))
+                await translating.prefetchChunks(
+                    startingAt: startChunk,
+                    count: defaultPrefetchChunks
+                )
+            }
+        } else {
+            await translating.prefetchChunks(startingAt: 0, count: defaultPrefetchChunks)
+        }
+    }
+
+    private func registerProgress(
+        for hrefKey: String,
+        progression: Double,
+        at date: Date
+    ) -> Double? {
+        var estimator = speedEstimators[hrefKey] ?? ReadingSpeedEstimator()
+        let speed = estimator.record(progression: progression, at: date)
+        speedEstimators[hrefKey] = estimator
+        return speed
+    }
+
+    private func computePrefetchBudget(
+        speed: Double?,
+        originalLength: UInt64,
+        chunkSize: Int
+    ) -> UInt64 {
+        let baseline = UInt64(defaultPrefetchChunks * chunkSize)
+
+        guard let speed, speed > 0 else {
+            return baseline
+        }
+
+        let bytesPerSecond = speed * Double(originalLength)
+        let predicted = bytesPerSecond * prefetchWindow
+        let minBytes = Double(baseline)
+        let maxBytes = Double(maxPrefetchChunks * chunkSize)
+        let clamped = max(minBytes, min(maxBytes, predicted))
+        return UInt64(clamped)
     }
 
     private func shouldTranslateResource(with href: AnyURL) -> Bool {
@@ -107,6 +192,55 @@ final class SimulatedTranslationPipeline {
             return false
         }
         return acceptableExtensions.contains(ext)
+    }
+
+    private struct ReadingSpeedEstimator {
+        private struct Sample {
+            let timestamp: Date
+            let progression: Double
+        }
+
+        private var samples: [Sample] = []
+        private let maxSamples = 6
+
+        mutating func record(progression: Double, at date: Date) -> Double? {
+            let clamped = max(0, min(1, progression))
+            let sample = Sample(timestamp: date, progression: clamped)
+
+            if let last = samples.last, clamped < last.progression {
+                samples = [sample]
+            } else {
+                samples.append(sample)
+                if samples.count > maxSamples {
+                    samples.removeFirst(samples.count - maxSamples)
+                }
+            }
+
+            guard samples.count >= 2 else {
+                return nil
+            }
+
+            var totalProgress: Double = 0
+            var totalTime: TimeInterval = 0
+
+            for idx in 1 ..< samples.count {
+                let current = samples[idx]
+                let previous = samples[idx - 1]
+                let deltaProgress = current.progression - previous.progression
+                let deltaTime = current.timestamp.timeIntervalSince(previous.timestamp)
+                guard deltaProgress > 0, deltaTime > 0 else {
+                    continue
+                }
+                totalProgress += deltaProgress
+                totalTime += deltaTime
+            }
+
+            guard totalTime > 0 else {
+                return nil
+            }
+
+            return totalProgress / totalTime
+        }
     }
 }
 
