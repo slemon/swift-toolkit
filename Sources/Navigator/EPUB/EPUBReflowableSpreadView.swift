@@ -163,11 +163,72 @@ final class EPUBReflowableSpreadView: EPUBSpreadView {
 
         let location = pendingLocation
         await go(to: pendingLocation)
+        await injectMockTranslations()
 
         // The rendering is sometimes very slow. So in case we don't show the first page of the resource, we add
         // a generous delay before showing the spread again.
         let delayed = !location.isStart
         try? await Task.sleep(seconds: delayed ? 0.3 : 0)
+    }
+
+    /// Inserts mock translations below each paragraph with a simulated delay to mimic network translation latency.
+    private func injectMockTranslations() async {
+        let script = """
+        (function() {
+            const delay = 1000;
+            if (window.__readiumMockTranslationTimer) {
+                clearTimeout(window.__readiumMockTranslationTimer);
+            }
+            window.__readiumMockTranslationTimer = setTimeout(() => {
+                const paragraphs = Array.from(document.querySelectorAll('p'));
+                if (!paragraphs.length) {
+                    return;
+                }
+
+                const ensureStyle = () => {
+                    if (document.getElementById('readium-mock-translation-style')) {
+                        return;
+                    }
+                    const style = document.createElement('style');
+                    style.id = 'readium-mock-translation-style';
+                    style.textContent = `
+                        .readium-mock-translation {
+                            color: #6b7280;
+                            font-style: italic;
+                            margin-top: 0.25em;
+                        }
+                    `;
+                    document.head.appendChild(style);
+                };
+
+                ensureStyle();
+
+                paragraphs.forEach((paragraph, index) => {
+                    if (paragraph.classList.contains('readium-mock-translation')) {
+                        return;
+                    }
+                    if (paragraph.dataset.mockTranslationInjected === 'true') {
+                        return;
+                    }
+
+                    const text = (paragraph.textContent || '').trim();
+                    paragraph.dataset.mockTranslationInjected = 'true';
+
+                    if (!text) {
+                        return;
+                    }
+
+                    const translation = document.createElement('p');
+                    translation.className = 'readium-mock-translation';
+                    translation.textContent = `Translation (Mock): ${text}`;
+                    translation.setAttribute('data-mock-source-index', String(index));
+                    paragraph.insertAdjacentElement('afterend', translation);
+                });
+            }, delay);
+        })();
+        """
+
+        _ = await evaluateScript(script)
     }
 
     override func go(to direction: EPUBSpreadView.Direction, options: NavigatorGoOptions) async -> Bool {
