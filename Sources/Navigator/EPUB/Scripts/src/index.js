@@ -20,6 +20,18 @@ import {
   setCSSProperties,
 } from "./utils";
 import { getDecorations, registerTemplates } from "./decorator";
+import {
+  extractAllParagraphs,
+  extractParagraphsInRange,
+  extractVisibleParagraphs,
+  injectTranslation,
+  injectTranslations,
+  setTranslationVisibility,
+  clearAllTranslations,
+  getTranslationStats,
+  getPageProgressionSize,
+  getCurrentProgressionRange,
+} from "./translation";
 
 // Public API used by the navigator.
 global.readium = {
@@ -39,4 +51,16 @@ global.readium = {
 
   // DOM
   findFirstVisibleLocator: findFirstVisibleLocator,
+
+  // translation
+  extractAllParagraphs: extractAllParagraphs,
+  extractParagraphsInRange: extractParagraphsInRange,
+  extractVisibleParagraphs: extractVisibleParagraphs,
+  injectTranslation: injectTranslation,
+  injectTranslations: injectTranslations,
+  setTranslationVisibility: setTranslationVisibility,
+  clearAllTranslations: clearAllTranslations,
+  getTranslationStats: getTranslationStats,
+  getPageProgressionSize: getPageProgressionSize,
+  getCurrentProgressionRange: getCurrentProgressionRange,
 };

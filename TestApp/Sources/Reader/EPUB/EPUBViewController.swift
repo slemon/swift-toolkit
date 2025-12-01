@@ -4,6 +4,7 @@
 //  available in the top-level LICENSE file of the project.
 //
 
+import Combine
 import ReadiumNavigator
 import ReadiumShared
 import SwiftSoup
@@ -18,6 +19,11 @@ public extension FontFamily {
 
 class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController> {
     private let preferencesStore: AnyUserPreferencesStore<EPUBPreferences>
+
+    // MARK: - Translation
+
+    private var translationCoordinator: EPUBTranslationCoordinator?
+    private var translationSubscriptions = Set<AnyCancellable>()
 
     init(
         publication: Publication,
@@ -70,6 +76,69 @@ class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController
         super.init(navigator: navigator, publication: publication, bookId: bookId, books: books, bookmarks: bookmarks, highlights: highlights)
 
         navigator.delegate = self
+
+        // Setup translation coordinator
+        setupTranslation(bookId: bookId.rawValue)
+    }
+
+    // MARK: - Translation Setup
+
+    private func setupTranslation(bookId: String) {
+        translationCoordinator = EPUBTranslationCoordinator(bookId: bookId)
+        translationCoordinator?.delegate = self
+
+        // Set up the script executor
+        translationCoordinator?.setScriptExecutor { [weak self] script in
+            guard let self = self else {
+                return .failure(NSError(domain: "EPUBViewController", code: -1, userInfo: [NSLocalizedDescriptionKey: "View controller deallocated"]))
+            }
+            return await self.navigator.evaluateJavaScript(script)
+        }
+    }
+
+    override func makeNavigationBarButtons() -> [UIBarButtonItem] {
+        var buttons = super.makeNavigationBarButtons()
+
+        // Translation toggle button
+        let translationButton = UIBarButtonItem(
+            image: UIImage(systemName: "character.book.closed"),
+            style: .plain,
+            target: self,
+            action: #selector(translationButtonTapped)
+        )
+        buttons.insert(translationButton, at: 0)
+
+        return buttons
+    }
+
+    @objc private func translationButtonTapped(_ sender: UIBarButtonItem) {
+        let alert = UIAlertController(title: "Translation", message: nil, preferredStyle: .actionSheet)
+
+        let isEnabled = translationCoordinator?.settings.isEnabled ?? false
+        let toggleTitle = isEnabled ? "Disable Translation" : "Enable Translation"
+        alert.addAction(UIAlertAction(title: toggleTitle, style: .default) { [weak self] _ in
+            self?.toggleTranslation()
+        })
+
+        if isEnabled {
+            let isVisible = translationCoordinator?.settings.showTranslations ?? true
+            let visibilityTitle = isVisible ? "Hide Translations" : "Show Translations"
+            alert.addAction(UIAlertAction(title: visibilityTitle, style: .default) { [weak self] _ in
+                self?.toggleTranslationVisibility()
+            })
+        }
+
+        alert.addAction(UIAlertAction(title: "Settings", style: .default) { [weak self] _ in
+            self?.presentTranslationSettings()
+        })
+
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+
+        if let popover = alert.popoverPresentationController {
+            popover.barButtonItem = sender
+        }
+
+        present(alert, animated: true)
     }
 
     override func presentUserPreferences() {
@@ -158,6 +227,84 @@ class EPUBViewController: VisualReaderViewController<EPUBNavigatorViewController
 extension EPUBViewController: EPUBNavigatorDelegate {
     func navigator(_ navigator: Navigator, shouldNavigateToNoteAt link: ReadiumShared.Link, content: String, referrer: String?) -> Bool {
         presentFootnote(content: content, referrer: referrer)
+    }
+
+    func navigator(_ navigator: EPUBNavigatorViewController, viewportDidChange viewport: EPUBNavigatorViewController.Viewport?) {
+        guard let viewport = viewport,
+              let firstHref = viewport.readingOrder.first,
+              let progression = viewport.progressions[firstHref]
+        else {
+            return
+        }
+
+        // Notify translation coordinator about viewport change
+        translationCoordinator?.viewportDidChange(
+            chapterHref: firstHref.string,
+            progression: progression
+        )
+    }
+}
+
+// MARK: - EPUBTranslationCoordinatorDelegate
+
+extension EPUBViewController: EPUBTranslationCoordinatorDelegate {
+    func translationCoordinator(_ coordinator: EPUBTranslationCoordinator, didUpdateStatus status: TranslationService.Status) {
+        // Could update UI to show translation progress
+        if status.isActive {
+            print("Translation in progress: \(status.pendingCount) pending, \(status.translatingCount) translating")
+        }
+    }
+
+    func translationCoordinator(_ coordinator: EPUBTranslationCoordinator, didEncounterError error: Error) {
+        print("Translation error: \(error.localizedDescription)")
+    }
+}
+
+// MARK: - Translation Controls
+
+extension EPUBViewController {
+    /// Present translation settings UI
+    func presentTranslationSettings() {
+        guard let coordinator = translationCoordinator else { return }
+
+        let settingsView = TranslationSettingsView(
+            settings: coordinator.settings,
+            onSettingsChanged: { [weak self] newSettings in
+                self?.translationCoordinator?.settings = newSettings
+            },
+            onClearCache: { [weak self] in
+                Task {
+                    await self?.translationCoordinator?.clearTranslations()
+                }
+            },
+            onDismiss: { [weak self] in
+                self?.dismiss(animated: true)
+            }
+        )
+
+        let hostingController = UIHostingController(rootView: settingsView)
+        hostingController.modalPresentationStyle = .formSheet
+        present(hostingController, animated: true)
+    }
+
+    /// Toggle translation on/off quickly
+    func toggleTranslation() {
+        guard let coordinator = translationCoordinator else { return }
+        let isEnabled = !coordinator.settings.isEnabled
+        coordinator.setEnabled(isEnabled)
+
+        let message = isEnabled ? "Translation enabled" : "Translation disabled"
+        toast(message, on: view, duration: 1)
+    }
+
+    /// Toggle translation visibility
+    func toggleTranslationVisibility() {
+        guard let coordinator = translationCoordinator else { return }
+        let isVisible = !coordinator.settings.showTranslations
+        coordinator.setTranslationVisible(isVisible)
+
+        let message = isVisible ? "Showing translations" : "Hiding translations"
+        toast(message, on: view, duration: 1)
     }
 }
 
